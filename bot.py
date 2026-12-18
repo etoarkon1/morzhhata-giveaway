@@ -19,7 +19,6 @@ from aiogram.types import (
 )
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 
 # НАСТРОЙКИ
@@ -31,7 +30,7 @@ CHANNEL = "@morzevkek"
 logging.basicConfig(level=logging.INFO)
 
 if not TOKEN:
-    raise RuntimeError("Не найден BOT_TOKEN в переменных Railway")
+    raise RuntimeError("BOT_TOKEN не найден!")
 
 
 # БАЗА ДАННЫХ
@@ -58,7 +57,7 @@ CREATE TABLE IF NOT EXISTS entries (
 )
 """)
 
-# Миграции старой базы — существующие записи сохраняются
+# Добавляем недостающие столбцы в старую базу
 
 for column, definition in [
     ("media_type", "TEXT DEFAULT 'text'"),
@@ -72,21 +71,18 @@ for column, definition in [
     except sqlite3.OperationalError:
         pass
 
-for column, definition in [
-    ("user_name", "TEXT"),
-]:
-    try:
-        db.execute(
-            f"ALTER TABLE entries ADD COLUMN {column} {definition}"
-        )
-        db.commit()
-    except sqlite3.OperationalError:
-        pass
+try:
+    db.execute(
+        "ALTER TABLE entries ADD COLUMN user_name TEXT"
+    )
+    db.commit()
+except sqlite3.OperationalError:
+    pass
 
 db.commit()
 
 
-# БОТ
+# ЗАПУСК БОТА
 
 bot = Bot(
     TOKEN,
@@ -118,8 +114,16 @@ async def start(message: Message):
     await message.answer(
         "🐘 <b>Добро пожаловать в МОРЖХАТУ!</b>\n\n"
         "Здесь проходят розыгрыши призов 🎁\n\n"
-        "Участвуй, следи за новыми конкурсами "
-        "и, возможно, именно тебе сегодня повезёт! 🍀"
+        "🍀 Участвуй в конкурсах и следи за новыми розыгрышами!\n\n"
+        "📢 <b>Наш канал:</b>\n"
+        "https://t.me/morzevkek\n\n"
+        "━━━━━━━━━━━━━━\n\n"
+        "🎁 <b>Создать розыгрыш:</b>\n\n"
+        "Отправь команду:\n"
+        "<code>/new 1h Название приза</code>\n\n"
+        "📸 Можно отправить фотографию с такой подписью.\n\n"
+        "⏰ Время указывается в минутах (m), часах (h) или днях (d).\n\n"
+        "Удачи! 🍀"
     )
 
 
@@ -128,8 +132,8 @@ async def start(message: Message):
 @dp.message(Command("help"))
 async def help_command(message: Message):
     await message.answer(
-        "🎁 <b>Как участвовать в розыгрышах?</b>\n\n"
-        "1. Подпишись на наш канал.\n"
+        "🎁 <b>Как участвовать?</b>\n\n"
+        "1. Подпишись на канал МОРЖХАТА.\n"
         "2. Нажми кнопку «🎉 Участвовать» под розыгрышем.\n"
         "3. Дождись окончания розыгрыша.\n\n"
         "Победитель выбирается автоматически! 🍀"
@@ -139,7 +143,7 @@ async def help_command(message: Message):
 # СОЗДАНИЕ РОЗЫГРЫША
 
 async def create_giveaway(message: Message):
-    if message.from_user.id != ADMIN_ID:
+    if not message.from_user or message.from_user.id != ADMIN_ID:
         return
 
     command_text = message.text or message.caption or ""
@@ -152,9 +156,10 @@ async def create_giveaway(message: Message):
 
     if not match:
         await message.answer(
-            "❌ Формат команды:\n"
-            "<code>/new 2m Название приза</code>\n\n"
-            "m — минуты, h — часы, d — дни.\n\n"
+            "❌ Неверный формат!\n\n"
+            "Используй:\n"
+            "<code>/new 1h Название приза</code>\n\n"
+            "m — минуты, h — часы, d — дни.\n"
             "Для розыгрыша с фото отправь фотографию "
             "с этой командой в подписи."
         )
@@ -177,10 +182,16 @@ async def create_giveaway(message: Message):
 
     now = datetime.now(timezone.utc)
     end_time = now + duration
-
     moscow_time = end_time + timedelta(hours=3)
 
     end_text = moscow_time.strftime("%d.%m.%Y в %H:%M МСК")
+
+    photo_id = (
+        message.photo[-1].file_id
+        if message.photo else None
+    )
+
+    media_type = "photo" if photo_id else "text"
 
     cursor = db.execute(
         """
@@ -191,8 +202,8 @@ async def create_giveaway(message: Message):
         (
             prize,
             end_time.isoformat(),
-            "photo" if message.photo else "text",
-            message.photo[-1].file_id if message.photo else None
+            media_type,
+            photo_id
         )
     )
 
@@ -207,10 +218,10 @@ async def create_giveaway(message: Message):
     )
 
     try:
-        if message.photo:
+        if photo_id:
             sent = await bot.send_photo(
                 CHANNEL,
-                photo=message.photo[-1].file_id,
+                photo=photo_id,
                 caption=caption,
                 reply_markup=keyboard(giveaway_id)
             )
@@ -233,24 +244,39 @@ async def create_giveaway(message: Message):
 
     except Exception:
         logging.exception("Ошибка публикации розыгрыша")
+
+        db.execute(
+            "DELETE FROM giveaways WHERE id = ?",
+            (giveaway_id,)
+        )
+        db.commit()
+
         await message.answer(
             "❌ Не удалось опубликовать розыгрыш. "
             "Проверь права бота в канале."
         )
 
 
+# РОЗЫГРЫШ БЕЗ ФОТО
+
 @dp.message(Command("new"))
 async def new_giveaway(message: Message):
+    if message.photo:
+        return
+
     await create_giveaway(message)
 
 
-# КОМАНДА /new В ПОДПИСИ К ФОТО
+# РОЗЫГРЫШ С ФОТО
 
 @dp.message(F.photo, F.caption)
 async def photo_giveaway(message: Message):
     caption = message.caption or ""
 
-    if re.match(r"^/new(?:@\w+)?(?:\s|$)", caption.strip()):
+    if re.match(
+        r"^/new(?:@\w+)?(?:\s|$)",
+        caption.strip()
+    ):
         await create_giveaway(message)
 
 
@@ -290,7 +316,9 @@ async def join_giveaway(callback: CallbackQuery):
             )
             return
 
-    except (TelegramBadRequest, TelegramForbiddenError):
+    except Exception:
+        logging.exception("Ошибка проверки подписки")
+
         await callback.answer(
             "Не удалось проверить подписку. Попробуй позже.",
             show_alert=True
@@ -298,7 +326,6 @@ async def join_giveaway(callback: CallbackQuery):
         return
 
     user = callback.from_user
-    user_name = user.full_name
 
     cursor = db.execute(
         """
@@ -306,7 +333,11 @@ async def join_giveaway(callback: CallbackQuery):
         (giveaway_id, user_id, user_name)
         VALUES (?, ?, ?)
         """,
-        (giveaway_id, user.id, user_name)
+        (
+            giveaway_id,
+            user.id,
+            user.full_name
+        )
     )
 
     db.commit()
@@ -331,7 +362,12 @@ async def count_command(message: Message):
         return
 
     giveaways = db.execute(
-        "SELECT id, prize, finished FROM giveaways ORDER BY id DESC LIMIT 10"
+        """
+        SELECT id, prize, finished
+        FROM giveaways
+        ORDER BY id DESC
+        LIMIT 10
+        """
     ).fetchall()
 
     if not giveaways:
@@ -342,11 +378,19 @@ async def count_command(message: Message):
 
     for giveaway in giveaways:
         count = db.execute(
-            "SELECT COUNT(*) FROM entries WHERE giveaway_id = ?",
+            """
+            SELECT COUNT(*)
+            FROM entries
+            WHERE giveaway_id = ?
+            """,
             (giveaway["id"],)
         ).fetchone()[0]
 
-        status = "Завершён" if giveaway["finished"] else "Активен"
+        status = (
+            "Завершён"
+            if giveaway["finished"]
+            else "Активен"
+        )
 
         result += (
             f"🎁 <b>№{giveaway['id']}</b> — "
@@ -358,7 +402,7 @@ async def count_command(message: Message):
     await message.answer(result)
 
 
-# ЗАВЕРШЕНИЕ РОЗЫГРЫШЕЙ
+# АВТОМАТИЧЕСКОЕ ЗАВЕРШЕНИЕ РОЗЫГРЫШЕЙ
 
 async def finish_giveaways():
     while True:
@@ -378,6 +422,9 @@ async def finish_giveaways():
         for giveaway in giveaways:
             giveaway_id = giveaway["id"]
 
+            if not giveaway["message_id"]:
+                continue
+
             participants = db.execute(
                 """
                 SELECT user_id, user_name
@@ -386,6 +433,8 @@ async def finish_giveaways():
                 """,
                 (giveaway_id,)
             ).fetchall()
+
+            winner_id = None
 
             if participants:
                 winner = random.choice(participants)
@@ -406,8 +455,6 @@ async def finish_giveaways():
                 )
 
             else:
-                winner_id = None
-
                 result_text = (
                     "🏁 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
                     f"<b>Приз:</b> {html.escape(giveaway['prize'])}\n\n"
@@ -443,8 +490,10 @@ async def finish_giveaways():
                                 f"«{html.escape(giveaway['prize'])}»!"
                             )
                         )
-                    except (TelegramForbiddenError, TelegramBadRequest):
-                        pass
+                    except Exception:
+                        logging.info(
+                            "Не удалось отправить сообщение победителю"
+                        )
 
                 logging.info(
                     "Розыгрыш №%s завершён",
