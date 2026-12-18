@@ -286,13 +286,12 @@ if winner:
         f"👤 Победитель: <a href=\"tg://user?id={winner}\">{html.escape(winner_name)}</a>\n"
         "🎉 Поздравляем!"
     )
-                    )
-                else:
-                    result = (
-                        "🏁 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
-                        f"🎁 Приз: {html.escape(prize)}\n"
-                        "К сожалению, участников нет."
-                    )
+else:
+    result = (
+        "🏁 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
+        f"🎁 Приз: {html.escape(prize)}\n"
+        "К сожалению, участников нет."
+    )
 
                 await bot.edit_message_text(
                     result,
