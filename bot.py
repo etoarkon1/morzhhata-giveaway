@@ -1,23 +1,41 @@
-
 import asyncio
 import os
 import re
 import sqlite3
 import random
+import logging
+import html
+
 from datetime import datetime, timedelta, timezone
 
 from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
 from aiogram.filters import Command
-from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import (
+    Message, CallbackQuery,
+    InlineKeyboardMarkup, InlineKeyboardButton
+)
+
+logging.basicConfig(level=logging.INFO)
+log = logging.getLogger(__name__)
 
 TOKEN = os.getenv("BOT_TOKEN")
 ADMIN_ID = 6228954860
 CHANNEL = "@morzevkek"
 
-bot = Bot(token=TOKEN)
+if not TOKEN:
+    raise RuntimeError("Не задан BOT_TOKEN в Railway Variables")
+
+bot = Bot(
+    token=TOKEN,
+    default=DefaultBotProperties(parse_mode=ParseMode.HTML)
+)
 dp = Dispatcher()
 
 db = sqlite3.connect("giveaways.db")
+db.execute("PRAGMA journal_mode=WAL")
+
 db.execute("""
 CREATE TABLE IF NOT EXISTS giveaways (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,6 +45,7 @@ CREATE TABLE IF NOT EXISTS giveaways (
     finished INTEGER DEFAULT 0
 )
 """)
+
 db.execute("""
 CREATE TABLE IF NOT EXISTS entries (
     giveaway_id INTEGER,
@@ -47,12 +66,10 @@ def duration_seconds(value):
         return None
 
     number = int(match.group(1))
-    unit = match.group(2)
-
     if number <= 0:
         return None
 
-    return number * {"m": 60, "h": 3600, "d": 86400}[unit]
+    return number * {"m": 60, "h": 3600, "d": 86400}[match.group(2)]
 
 
 def keyboard(giveaway_id):
@@ -68,13 +85,9 @@ def keyboard(giveaway_id):
 async def start(message: Message):
     if is_admin(message.from_user.id):
         await message.answer(
-            "🐘 МОРЖХАТА — бот розыгрышей!\n\n"
+            "🐘 <b>МОРЖХАТА — бот розыгрышей!</b>\n\n"
             "Создать розыгрыш:\n"
-            "/new 1h Название приза\n\n"
-            "Примеры времени:\n"
-            "30m — 30 минут\n"
-            "2h — 2 часа\n"
-            "1d — 1 день\n\n"
+            "<code>/new 1h Название приза</code>\n\n"
             "/help — помощь"
         )
     else:
@@ -89,12 +102,12 @@ async def help_command(message: Message):
         return
 
     await message.answer(
-        "Создание розыгрыша:\n"
-        "/new 30m 500 рублей\n\n"
-        "Время указывается в минутах (m), "
-        "часах (h) или днях (d).\n\n"
-        "Пример:\n"
-        "/new 2h Игровая клавиатура"
+        "<b>Создание розыгрыша:</b>\n"
+        "<code>/new 30m 500 рублей</code>\n\n"
+        "30m — 30 минут\n"
+        "2h — 2 часа\n"
+        "1d — 1 день\n\n"
+        "/count — проверить участников последнего розыгрыша"
     )
 
 
@@ -106,78 +119,102 @@ async def new_giveaway(message: Message):
     parts = message.text.split(maxsplit=2)
 
     if len(parts) < 3:
-        await message.answer(
-            "Формат:\n/new 1h Название приза"
-        )
+        await message.answer("Формат: /new 1h Название приза")
         return
 
     seconds = duration_seconds(parts[1])
     prize = parts[2].strip()
 
     if seconds is None or not prize:
-        await message.answer(
-            "Неправильный формат времени.\n"
-            "Пример: /new 30m 500 рублей"
-        )
+        await message.answer("Неверный формат. Пример: /new 30m Приз")
         return
 
     end_time = datetime.now(timezone.utc) + timedelta(seconds=seconds)
 
+    cursor = db.execute(
+        "INSERT INTO giveaways (prize, end_time, message_id) VALUES (?, ?, ?)",
+        (prize, end_time.isoformat(), 0)
+    )
+    giveaway_id = cursor.lastrowid
+    db.commit()
+
+    safe_prize = html.escape(prize)
+
     try:
         post = await bot.send_message(
             CHANNEL,
-            f"🎉 РОЗЫГРЫШ В МОРЖХАТЕ!\n\n"
-            f"🎁 Приз: {prize}\n\n"
-            f"👇 Нажимай кнопку и участвуй!\n"
+            "🎉 <b>РОЗЫГРЫШ В МОРЖХАТЕ!</b>\n\n"
+            f"🎁 Приз: {safe_prize}\n\n"
+            "👇 Нажимай кнопку и участвуй!\n"
             f"⏳ Итоги: {end_time.strftime('%d.%m.%Y %H:%M')} UTC",
-            reply_markup=keyboard(0)
-        )
-
-        cursor = db.execute(
-            "INSERT INTO giveaways (prize, end_time, message_id) "
-            "VALUES (?, ?, ?)",
-            (prize, end_time.isoformat(), post.message_id)
-        )
-        giveaway_id = cursor.lastrowid
-        db.commit()
-
-        await bot.edit_message_reply_markup(
-            chat_id=CHANNEL,
-            message_id=post.message_id,
             reply_markup=keyboard(giveaway_id)
         )
 
+        db.execute(
+            "UPDATE giveaways SET message_id = ? WHERE id = ?",
+            (post.message_id, giveaway_id)
+        )
+        db.commit()
+
         await message.answer(
-            f"✅ Розыгрыш опубликован!\n"
-            f"🎁 {prize}\n"
+            "✅ Розыгрыш опубликован!\n"
+            f"🎁 {safe_prize}\n"
             f"🆔 Номер: {giveaway_id}"
         )
 
     except Exception as error:
-        await message.answer(
-            f"Не получилось опубликовать розыгрыш.\n"
-            f"Проверь права бота в канале.\n\n{error}"
-        )
+        log.exception("Ошибка публикации розыгрыша")
+        db.execute("DELETE FROM giveaways WHERE id = ?", (giveaway_id,))
+        db.commit()
+        await message.answer(f"Ошибка публикации: {error}")
+
+
+@dp.message(Command("count"))
+async def count_command(message: Message):
+    if not is_admin(message.from_user.id):
+        return
+
+    giveaway = db.execute(
+        "SELECT id, prize, finished FROM giveaways ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+
+    if not giveaway:
+        await message.answer("Розыгрышей пока нет.")
+        return
+
+    count = db.execute(
+        "SELECT COUNT(*) FROM entries WHERE giveaway_id = ?",
+        (giveaway[0],)
+    ).fetchone()[0]
+
+    status = "завершён" if giveaway[2] else "активен"
+
+    await message.answer(
+        f"🎁 {html.escape(giveaway[1])}\n"
+        f"🆔 Номер: {giveaway[0]}\n"
+        f"Статус: {status}\n"
+        f"👥 Участников: {count}"
+    )
 
 
 @dp.callback_query(F.data.startswith("join:"))
 async def join_giveaway(callback: CallbackQuery):
-    giveaway_id = int(callback.data.split(":")[1])
-
-    giveaway = db.execute(
-        "SELECT end_time, finished FROM giveaways WHERE id = ?",
-        (giveaway_id,)
-    ).fetchone()
-
-    if not giveaway or giveaway[1]:
-        await callback.answer("Розыгрыш уже завершён.", show_alert=True)
-        return
-
-    if datetime.now(timezone.utc) >= datetime.fromisoformat(giveaway[0]):
-        await callback.answer("Время участия закончилось.", show_alert=True)
-        return
-
     try:
+        giveaway_id = int(callback.data.split(":")[1])
+
+        giveaway = db.execute(
+            "SELECT end_time, finished FROM giveaways WHERE id = ?",
+            (giveaway_id,)
+        ).fetchone()
+
+        if not giveaway or giveaway[1]:
+            await callback.answer("Розыгрыш уже завершён.", show_alert=True)
+            return
+
+        if datetime.now(timezone.utc) >= datetime.fromisoformat(giveaway[0]):
+            await callback.answer("Время участия закончилось.", show_alert=True)
+            return
+
         member = await bot.get_chat_member(
             CHANNEL, callback.from_user.id
         )
@@ -196,28 +233,28 @@ async def join_giveaway(callback: CallbackQuery):
             )
             return
 
-    except Exception:
-        await callback.answer(
-            "Не удалось проверить подписку. Попробуй позже.",
-            show_alert=True
-        )
-        return
-
-    try:
-        db.execute(
-            "INSERT INTO entries (giveaway_id, user_id) VALUES (?, ?)",
+        cursor = db.execute(
+            "INSERT OR IGNORE INTO entries (giveaway_id, user_id) VALUES (?, ?)",
             (giveaway_id, callback.from_user.id)
         )
         db.commit()
-        await callback.answer("Ты участвуешь! Удачи 🍀")
 
-    except sqlite3.IntegrityError:
-        await callback.answer("Ты уже участвуешь!", show_alert=True)
+        if cursor.rowcount == 0:
+            await callback.answer("Ты уже участвуешь! 🍀", show_alert=True)
+        else:
+            await callback.answer("Ты участвуешь! Удачи 🍀", show_alert=True)
+
+    except Exception:
+        log.exception("Ошибка обработки кнопки участия")
+        await callback.answer(
+            "Не удалось записать участие. Попробуй позже.",
+            show_alert=True
+        )
 
 
 async def finish_giveaways():
     while True:
-        await asyncio.sleep(15)
+        await asyncio.sleep(10)
 
         now = datetime.now(timezone.utc)
 
@@ -228,57 +265,61 @@ async def finish_giveaways():
         ).fetchall()
 
         for giveaway_id, prize, message_id in giveaways:
-            participants = db.execute(
-                "SELECT user_id FROM entries WHERE giveaway_id = ?",
-                (giveaway_id,)
-            ).fetchall()
-
-            winner = random.choice(participants)[0] if participants else None
-
-            db.execute(
-                "UPDATE giveaways SET finished = 1 WHERE id = ?",
-                (giveaway_id,)
-            )
-            db.commit()
-
-            if winner:
-                text = (
-                    f"🏆 РОЗЫГРЫШ ЗАВЕРШЁН!\n\n"
-                    f"🎁 Приз: {prize}\n"
-                    f"👤 Победитель: <a href='tg://user?id={winner}'>победитель</a>\n"
-                    f"🎉 Поздравляем!"
-                )
-            else:
-                text = (
-                    f"🏁 РОЗЫГРЫШ ЗАВЕРШЁН!\n\n"
-                    f"🎁 Приз: {prize}\n"
-                    f"К сожалению, участников нет."
-                )
-
             try:
-                await bot.edit_message_text(
-                    text,
-                    chat_id=CHANNEL,
-                    message_id=message_id
-                )
-            except Exception:
-                await bot.send_message(CHANNEL, text)
+                participants = db.execute(
+                    "SELECT user_id FROM entries WHERE giveaway_id = ?",
+                    (giveaway_id,)
+                ).fetchall()
 
-            if winner:
-                try:
-                    await bot.send_message(
-                        winner,
-                        f"🎉 Поздравляем! Ты выиграл: {prize}\n"
-                        f"В канале @morzevkek опубликованы итоги."
+                winner = random.choice(participants)[0] if participants else None
+
+                if winner:
+                    result = (
+                        "🏆 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
+                        f"🎁 Приз: {html.escape(prize)}\n"
+                        f"👤 Победитель: <a href=\"tg://user?id={winner}\">победитель</a>\n"
+                        "🎉 Поздравляем!"
                     )
-                except Exception:
-                    pass
+                else:
+                    result = (
+                        "🏁 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
+                        f"🎁 Приз: {html.escape(prize)}\n"
+                        "К сожалению, участников нет."
+                    )
+
+                await bot.edit_message_text(
+                    result,
+                    chat_id=CHANNEL,
+                    message_id=message_id,
+                    reply_markup=None
+                )
+
+                db.execute(
+                    "UPDATE giveaways SET finished = 1 WHERE id = ?",
+                    (giveaway_id,)
+                )
+                db.commit()
+
+                if winner:
+                    try:
+                        await bot.send_message(
+                            winner,
+                            f"🎉 Поздравляем! Ты выиграл: {html.escape(prize)}\n"
+                            "В канале @morzevkek опубликованы итоги."
+                        )
+                    except Exception:
+                        log.info("Не удалось отправить сообщение победителю")
+
+                log.info(
+                    "Розыгрыш %s завершён. Участников: %s",
+                    giveaway_id, len(participants)
+                )
+
+            except Exception:
+                log.exception("Ошибка завершения розыгрыша %s", giveaway_id)
 
 
 async def main():
-    if not TOKEN:
-        raise RuntimeError("Не задан BOT_TOKEN в Railway Variables")
-
     asyncio.create_task(finish_giveaways())
     await dp.start_polling(bot)
 
