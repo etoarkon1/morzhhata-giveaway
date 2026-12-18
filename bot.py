@@ -1,3 +1,4 @@
+
 import asyncio
 import os
 import re
@@ -141,12 +142,14 @@ async def new_giveaway(message: Message):
     safe_prize = html.escape(prize)
 
     try:
+        moscow_time = end_time + timedelta(hours=3)
+
         post = await bot.send_message(
             CHANNEL,
             "🎉 <b>РОЗЫГРЫШ В МОРЖХАТЕ!</b>\n\n"
             f"🎁 Приз: {safe_prize}\n\n"
             "👇 Нажимай кнопку и участвуй!\n"
-            f"⏳ Итоги: {end_time.strftime('%d.%m.%Y %H:%M')} UTC",
+            f"⏳ Итоги: {moscow_time.strftime('%d.%m.%Y %H:%M')} МСК",
             reply_markup=keyboard(giveaway_id)
         )
 
@@ -273,25 +276,31 @@ async def finish_giveaways():
 
                 winner = random.choice(participants)[0] if participants else None
 
-if winner:
-    try:
-        winner_info = await bot.get_chat(winner)
-        winner_name = winner_info.first_name or winner_info.username or "Победитель"
-    except Exception:
-        winner_name = "Победитель"
+                if winner:
+                    try:
+                        winner_info = await bot.get_chat(winner)
+                        winner_name = (
+                            winner_info.first_name
+                            or winner_info.username
+                            or "Победитель"
+                        )
+                    except Exception:
+                        winner_name = "Победитель"
 
-    result = (
-        "🏆 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
-        f"🎁 Приз: {html.escape(prize)}\n"
-        f"👤 Победитель: <a href=\"tg://user?id={winner}\">{html.escape(winner_name)}</a>\n"
-        "🎉 Поздравляем!"
-    )
-else:
-    result = (
-        "🏁 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
-        f"🎁 Приз: {html.escape(prize)}\n"
-        "К сожалению, участников нет."
-    )
+                    result = (
+                        "🏆 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
+                        f"🎁 Приз: {html.escape(prize)}\n"
+                        f"👤 Победитель: "
+                        f"<a href=\"tg://user?id={winner}\">"
+                        f"{html.escape(winner_name)}</a>\n"
+                        "🎉 Поздравляем!"
+                    )
+                else:
+                    result = (
+                        "🏁 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
+                        f"🎁 Приз: {html.escape(prize)}\n"
+                        "К сожалению, участников нет."
+                    )
 
                 await bot.edit_message_text(
                     result,
