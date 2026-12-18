@@ -273,12 +273,19 @@ async def finish_giveaways():
 
                 winner = random.choice(participants)[0] if participants else None
 
-                if winner:
-                    result = (
-                        "🏆 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
-                        f"🎁 Приз: {html.escape(prize)}\n"
-                        f"👤 Победитель: <a href=\"tg://user?id={winner}\">победитель</a>\n"
-                        "🎉 Поздравляем!"
+if winner:
+    try:
+        winner_info = await bot.get_chat(winner)
+        winner_name = winner_info.first_name or winner_info.username or "Победитель"
+    except Exception:
+        winner_name = "Победитель"
+
+    result = (
+        "🏆 <b>РОЗЫГРЫШ ЗАВЕРШЁН!</b>\n\n"
+        f"🎁 Приз: {html.escape(prize)}\n"
+        f"👤 Победитель: <a href=\"tg://user?id={winner}\">{html.escape(winner_name)}</a>\n"
+        "🎉 Поздравляем!"
+    )
                     )
                 else:
                     result = (
